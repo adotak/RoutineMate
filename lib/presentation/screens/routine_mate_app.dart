@@ -10,6 +10,8 @@ import '../../domain/entities/routine_item.dart';
 import '../../domain/repositories/api_practice_repository.dart';
 import '../../domain/repositories/auth_repository.dart';
 import '../../domain/repositories/routine_repository.dart';
+import '../../domain/services/reminder_planner.dart';
+import '../../domain/services/reminder_service.dart';
 import '../widgets/bold_ui.dart';
 import '../widgets/routine_widgets.dart';
 
@@ -25,6 +27,7 @@ class RoutineData {
     this.deadline,
     this.durationMinutes = 30,
     this.emoji = '🌿',
+    this.remind = true,
   }) : id = id ?? _newId();
 
   /// Stable identifier, so completion ticks survive renames and duplicates.
@@ -39,7 +42,10 @@ class RoutineData {
   int durationMinutes;
   String emoji;
 
-  static const weekdayNames = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+  /// Whether to notify the user at the start time and before the deadline.
+  bool remind;
+
+  static const weekdayNames = RoutineItem.weekdayNames;
 
   /// Whether this routine is scheduled on [date]'s weekday.
   bool occursOn(DateTime date) =>
@@ -49,17 +55,7 @@ class RoutineData {
   int get minutesOfDay => parseMinutes(time) ?? 24 * 60;
 
   /// Parses "6:11 PM", "06:11 PM" or "18:11" into minutes after midnight.
-  static int? parseMinutes(String text) {
-    final match = RegExp(r'^(\d{1,2}):(\d{2})\s*([AaPp][Mm])?$')
-        .firstMatch(text.trim());
-    if (match == null) return null;
-    var hour = int.parse(match.group(1)!);
-    final minute = int.parse(match.group(2)!);
-    final period = match.group(3)?.toUpperCase();
-    if (period == 'PM' && hour != 12) hour += 12;
-    if (period == 'AM' && hour == 12) hour = 0;
-    return hour * 60 + minute;
-  }
+  static int? parseMinutes(String text) => RoutineItem.parseMinutes(text);
 
   static int _idCounter = 0;
   static String _newId() =>
@@ -75,6 +71,7 @@ class RoutineData {
     'deadline': deadline?.toIso8601String(),
     'durationMinutes': durationMinutes,
     'emoji': emoji,
+    'remind': remind,
   };
 
   factory RoutineData.fromJson(Map<String, dynamic> json) => RoutineData(
@@ -89,6 +86,7 @@ class RoutineData {
         : DateTime.tryParse(json['deadline'] as String),
     durationMinutes: json['durationMinutes'] as int? ?? 30,
     emoji: json['emoji'] as String? ?? '🌿',
+    remind: json['remind'] as bool? ?? true,
   );
 
   /// The cloud copy of this routine, owned by [userId].
@@ -103,6 +101,7 @@ class RoutineData {
     durationMinutes: durationMinutes,
     deadline: deadline,
     emoji: emoji,
+    remind: remind,
   );
 
   factory RoutineData.fromItem(RoutineItem item) => RoutineData(
@@ -115,6 +114,7 @@ class RoutineData {
     durationMinutes: item.durationMinutes,
     deadline: item.deadline,
     emoji: item.emoji,
+    remind: item.remind,
   );
 }
 
@@ -124,6 +124,7 @@ abstract final class _StorageKeys {
   static const progressDate = 'sky_garden_date';
   static const completedIds = 'sky_garden_completed_ids';
   static const history = 'routinemate_daily_history';
+  static const remindersAsked = 'routinemate_reminders_asked';
 }
 
 bool _isSameDay(DateTime a, DateTime b) =>
@@ -143,6 +144,7 @@ class RoutineMateApp extends StatefulWidget {
     this.apiRepository,
     this.authRepository,
     this.routineRepository,
+    this.reminders,
     this.isDarkMode = false,
     this.onToggleTheme,
   });
@@ -150,6 +152,9 @@ class RoutineMateApp extends StatefulWidget {
   final ApiPracticeRepository? apiRepository;
   final AuthRepository? authRepository;
   final RoutineRepository? routineRepository;
+
+  /// Null on devices where reminders aren't supported.
+  final ReminderService? reminders;
   final bool isDarkMode;
   final Future<void> Function()? onToggleTheme;
 
@@ -187,7 +192,7 @@ class _RoutineMateAppState extends State<RoutineMateApp>
     WidgetsBinding.instance.addObserver(this);
     _signedIn = widget.authRepository?.currentUser != null;
     if (_signedIn) {
-      _loadRoutines();
+      _openAccount();
     }
     _restoreDailyProgress();
     _scheduleMidnightReset();
@@ -316,10 +321,36 @@ class _RoutineMateAppState extends State<RoutineMateApp>
     await prefs.setString(key, json);
   }
 
-  /// Saves routines and today's progress after any add, edit or delete. Both
-  /// start at once, so signing out between them can't mix up two accounts.
-  Future<void> _persistAll() =>
-      Future.wait([_saveRoutines(), _saveDailyProgress()]);
+  /// Saves routines and today's progress, and updates the reminders, after any
+  /// add, edit or delete. All start at once, so signing out between them can't
+  /// mix up two accounts.
+  Future<void> _persistAll() {
+    _updateReminders();
+    return Future.wait([_saveRoutines(), _saveDailyProgress()]);
+  }
+
+  /// Makes the phone's reminders match the routines on screen. Nothing waits
+  /// for this: saving is done whether or not a reminder could be set.
+  void _updateReminders() {
+    final items = _routines.map((routine) => routine.toItem(''));
+    widget.reminders?.setRoutineReminders(planReminders(items, DateTime.now()));
+  }
+
+  Future<void> _openAccount() async {
+    await _loadRoutines();
+    await _askForRemindersOnce();
+  }
+
+  /// Asks to show notifications the first time someone signs in. After that,
+  /// the routine form says if they are off.
+  Future<void> _askForRemindersOnce() async {
+    final reminders = widget.reminders;
+    if (reminders == null || !mounted || !_signedIn) return;
+    final prefs = await SharedPreferences.getInstance();
+    if (prefs.getBool(_StorageKeys.remindersAsked) ?? false) return;
+    await prefs.setBool(_StorageKeys.remindersAsked, true);
+    await reminders.requestPermission();
+  }
 
   /// Routines saved on this phone, or null if there are none (or they are
   /// unreadable).
@@ -360,7 +391,12 @@ class _RoutineMateAppState extends State<RoutineMateApp>
       _isLoadingRoutines = false;
     });
     await _restoreDailyProgress();
-    if (error == null && _cloudUserId == userId) await _persistAll();
+    if (!mounted || _cloudUserId != userId) return;
+    if (error == null) {
+      await _persistAll();
+    } else {
+      _updateReminders();
+    }
   }
 
   /// Saves to Firestore first and updates the screen only once the server has
@@ -447,6 +483,9 @@ class _RoutineMateAppState extends State<RoutineMateApp>
         _isLoadingRoutines = false;
       });
       await _restoreDailyProgress();
+      if (mounted && _signedIn && _cloudUserId == null) {
+        _updateReminders();
+      }
       return;
     }
 
@@ -545,6 +584,7 @@ class _RoutineMateAppState extends State<RoutineMateApp>
           routine: routine,
           onSave: _saveRoutine,
           onDelete: routine == null ? null : () => _deleteRoutine(routine),
+          reminders: widget.reminders,
         ),
       ),
     );
@@ -559,7 +599,7 @@ class _RoutineMateAppState extends State<RoutineMateApp>
         onToggleTheme: widget.onToggleTheme,
         onSignIn: () async {
           setState(() => _signedIn = true);
-          await _loadRoutines();
+          await _openAccount();
         },
       );
     }
@@ -606,6 +646,7 @@ class _RoutineMateAppState extends State<RoutineMateApp>
             _history = {};
             _routineError = null;
           });
+          widget.reminders?.clear();
           messenger.showSnackBar(
             const SnackBar(content: Text('Signed out successfully')),
           );
@@ -622,7 +663,7 @@ class _RoutineMateAppState extends State<RoutineMateApp>
         selectedDate: _selectedDate,
         onSelectDate: (date) => setState(() => _selectedDate = date),
       ),
-      TimeScreen(routines: _routines),
+      TimeScreen(routines: _routines, reminders: widget.reminders),
       ProgressScreen(routines: _routines, history: _history),
     ];
 
@@ -2181,9 +2222,11 @@ class TimeScreen extends StatefulWidget {
     super.key,
     required this.routines,
     this.now = DateTime.now,
+    this.reminders,
   });
 
   final List<RoutineData> routines;
+  final ReminderService? reminders;
 
   /// The clock. Tests pass their own.
   final DateTime Function() now;
@@ -2216,6 +2259,7 @@ class _TimeScreenState extends State<TimeScreen> with WidgetsBindingObserver {
   @override
   void dispose() {
     _timer?.cancel();
+    if (_isRunning) widget.reminders?.cancelFocusEnd();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -2247,8 +2291,7 @@ class _TimeScreenState extends State<TimeScreen> with WidgetsBindingObserver {
   void _toggleTimer() {
     if (_isRunning) {
       _updateRemaining();
-      _timer?.cancel();
-      setState(() => _endsAt = null);
+      _stopTimer();
       return;
     }
     setState(() {
@@ -2256,6 +2299,7 @@ class _TimeScreenState extends State<TimeScreen> with WidgetsBindingObserver {
       if (_remainingSeconds == 0) _remainingSeconds = _sessionSeconds;
       _endsAt = widget.now().add(Duration(seconds: _remainingSeconds));
     });
+    widget.reminders?.setFocusEnd(_endsAt!);
     _timer = Timer.periodic(
       const Duration(seconds: 1),
       (_) => _updateRemaining(),
@@ -2263,11 +2307,16 @@ class _TimeScreenState extends State<TimeScreen> with WidgetsBindingObserver {
   }
 
   void _resetTimer() {
+    _stopTimer();
+    setState(() => _remainingSeconds = _sessionSeconds);
+  }
+
+  void _stopTimer() {
+    // If the session has just finished, its notification should stay.
+    if (!_isRunning) return;
     _timer?.cancel();
-    setState(() {
-      _endsAt = null;
-      _remainingSeconds = _sessionSeconds;
-    });
+    widget.reminders?.cancelFocusEnd();
+    setState(() => _endsAt = null);
   }
 
   @override
@@ -2934,6 +2983,7 @@ class AddEditRoutineScreen extends StatefulWidget {
     this.routine,
     required this.onSave,
     this.onDelete,
+    this.reminders,
   });
 
   final RoutineData? routine;
@@ -2941,12 +2991,14 @@ class AddEditRoutineScreen extends StatefulWidget {
   /// Completes when the routine is stored, or throws [RoutineSyncException].
   final Future<void> Function(RoutineData routine) onSave;
   final VoidCallback? onDelete;
+  final ReminderService? reminders;
 
   @override
   State<AddEditRoutineScreen> createState() => _AddEditRoutineScreenState();
 }
 
-class _AddEditRoutineScreenState extends State<AddEditRoutineScreen> {
+class _AddEditRoutineScreenState extends State<AddEditRoutineScreen>
+    with WidgetsBindingObserver {
   final _formKey = GlobalKey<FormState>();
   late final TextEditingController _title;
   late final TextEditingController _time;
@@ -2966,6 +3018,8 @@ class _AddEditRoutineScreenState extends State<AddEditRoutineScreen> {
   late String _category;
   late String _emoji;
   DateTime? _deadline;
+  late bool _remind;
+  bool _notificationsAllowed = true;
 
   static const _allDays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
   static const _icons = ['🌿', '📚', '💻', '🏃', '💧', '📖', '🧘', '🌙'];
@@ -2997,10 +3051,25 @@ class _AddEditRoutineScreenState extends State<AddEditRoutineScreen> {
     _category = routine?.category ?? 'Study';
     _emoji = routine?.emoji ?? '🌿';
     _deadline = routine?.deadline;
+    _remind = routine?.remind ?? true;
+    WidgetsBinding.instance.addObserver(this);
+    _checkNotifications();
+  }
+
+  // The user may have just changed this in the phone's settings.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _checkNotifications();
+  }
+
+  Future<void> _checkNotifications() async {
+    final allowed = await widget.reminders?.isAllowed() ?? true;
+    if (mounted) setState(() => _notificationsAllowed = allowed);
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _title.dispose();
     _time.dispose();
     _endTime.dispose();
@@ -3038,6 +3107,7 @@ class _AddEditRoutineScreenState extends State<AddEditRoutineScreen> {
       done: widget.routine?.done ?? false,
       emoji: _emoji,
       deadline: _deadline,
+      remind: _remind,
     );
 
     setState(() {
@@ -3337,6 +3407,10 @@ class _AddEditRoutineScreenState extends State<AddEditRoutineScreen> {
                     ],
                   ),
                 ),
+                if (widget.reminders != null) ...[
+                  label('Reminder'),
+                  _buildReminderBox(c),
+                ],
                 const SizedBox(height: 28),
                 if (_saveError != null)
                   Padding(
@@ -3390,6 +3464,73 @@ class _AddEditRoutineScreenState extends State<AddEditRoutineScreen> {
             ),
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _buildReminderBox(RM c) {
+    final showOff = _remind && !_notificationsAllowed;
+    return BoldBox(
+      padding: const EdgeInsets.fromLTRB(14, 10, 10, 10),
+      onTap: () => setState(() => _remind = !_remind),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.notifications_rounded, color: c.text),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Remind me',
+                      style: TextStyle(
+                        fontWeight: FontWeight.w700,
+                        color: c.text,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      'At the start time, and at 9 AM the day before and the '
+                      'day of a deadline',
+                      style: TextStyle(
+                        color: c.muted,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Switch(
+                key: const Key('remindSwitch'),
+                value: _remind,
+                onChanged: (on) => setState(() => _remind = on),
+              ),
+            ],
+          ),
+          if (showOff)
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    'Notifications are off for RoutineMate.',
+                    style: TextStyle(
+                      color: c.text,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+                TextButton(
+                  onPressed: () => widget.reminders?.openSettings(),
+                  child: const Text('Turn on'),
+                ),
+              ],
+            ),
+        ],
       ),
     );
   }

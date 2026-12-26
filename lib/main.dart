@@ -1,6 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -11,9 +12,11 @@ import 'data/datasources/jsonplaceholder_datasource.dart';
 import 'data/repositories/api_practice_repository_impl.dart';
 import 'data/repositories/firebase_auth_repository_impl.dart';
 import 'data/repositories/firestore_routine_repository_impl.dart';
+import 'data/services/local_reminder_service.dart';
 import 'domain/repositories/api_practice_repository.dart';
 import 'domain/repositories/auth_repository.dart';
 import 'domain/repositories/routine_repository.dart';
+import 'domain/services/reminder_service.dart';
 import 'firebase_options.dart';
 import 'presentation/screens/routine_mate_app.dart';
 
@@ -59,6 +62,10 @@ Future<void> main() async {
       firebaseReady: firebaseReady,
       authRepository: authRepository,
       routineRepository: routineRepository,
+      // Reminders are only built and tested for Android.
+      reminders: !kIsWeb && defaultTargetPlatform == TargetPlatform.android
+          ? LocalReminderService()
+          : null,
       firebaseError: firebaseError,
     ),
   );
@@ -71,6 +78,7 @@ class RoutineMateRoot extends StatefulWidget {
     this.firebaseReady = false,
     this.authRepository,
     this.routineRepository,
+    this.reminders,
     this.firebaseError,
   });
 
@@ -78,6 +86,7 @@ class RoutineMateRoot extends StatefulWidget {
   final bool firebaseReady;
   final AuthRepository? authRepository;
   final RoutineRepository? routineRepository;
+  final ReminderService? reminders;
   final String? firebaseError;
 
   @override
@@ -148,6 +157,7 @@ class _RoutineMateRootState extends State<RoutineMateRoot>
         apiRepository: widget.apiRepository,
         authRepository: widget.authRepository,
         routineRepository: widget.routineRepository,
+        reminders: widget.reminders,
         isDarkMode: _isDark,
         onToggleTheme: _toggleTheme,
       ),

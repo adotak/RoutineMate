@@ -21,6 +21,7 @@ abstract final class FirestoreSchema {
   static const String routineDurationMinutes = 'durationMinutes';
   static const String routineDeadline = 'deadline';
   static const String routineEmoji = 'emoji';
+  static const String routineRemind = 'remind';
   static const String routineUpdatedAt = 'updatedAt';
 
   /// Routine documents are keyed by owner and routine, so two users never

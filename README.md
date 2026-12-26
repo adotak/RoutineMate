@@ -9,6 +9,7 @@ RoutineMate is a mobile and web routine-tracking application for students. It co
 - Scheduled start times and optional deadlines
 - Calendar and timeline views
 - 25-minute focus timer
+- Android reminders when a routine starts, before deadlines, and when a focus session ends
 - Animated Sky Garden that changes with the time of day
 - Flowers for completed routines and full-bloom celebration
 - Light and dark themes with saved preference

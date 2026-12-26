@@ -16,6 +16,7 @@ class RoutineItemModel extends RoutineItem {
     super.durationMinutes,
     super.deadline,
     super.emoji,
+    super.remind,
   });
 
   factory RoutineItemModel.fromEntity(RoutineItem item) => RoutineItemModel(
@@ -30,6 +31,7 @@ class RoutineItemModel extends RoutineItem {
     durationMinutes: item.durationMinutes,
     deadline: item.deadline,
     emoji: item.emoji,
+    remind: item.remind,
   );
 
   /// [id] is the document ID; the routine's own ID is stored in the document.
@@ -54,6 +56,7 @@ class RoutineItemModel extends RoutineItem {
         _ => null,
       },
       emoji: map[FirestoreSchema.routineEmoji] as String? ?? '🌿',
+      remind: map[FirestoreSchema.routineRemind] as bool? ?? true,
     );
   }
 
@@ -72,6 +75,7 @@ class RoutineItemModel extends RoutineItem {
           ? null
           : Timestamp.fromDate(deadline!),
       FirestoreSchema.routineEmoji: emoji,
+      FirestoreSchema.routineRemind: remind,
     };
   }
 }

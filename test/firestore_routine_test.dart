@@ -14,6 +14,7 @@ import 'package:routinemate/domain/entities/auth_user.dart';
 import 'package:routinemate/domain/entities/routine_item.dart';
 import 'package:routinemate/domain/repositories/auth_repository.dart';
 import 'package:routinemate/domain/repositories/routine_repository.dart';
+import 'package:routinemate/domain/services/reminder_service.dart';
 import 'package:routinemate/main.dart';
 import 'package:routinemate/presentation/screens/routine_mate_app.dart';
 import 'package:routinemate/presentation/widgets/bold_ui.dart';
@@ -90,12 +91,20 @@ class FlakyRepository implements RoutineRepository {
   }
 }
 
-Future<void> pumpSignedIn(WidgetTester tester, RoutineRepository repo) async {
+Future<void> pumpSignedIn(
+  WidgetTester tester,
+  RoutineRepository repo, {
+  ReminderService? reminders,
+}) async {
   tester.view.physicalSize = const Size(1170, 2532);
   tester.view.devicePixelRatio = 3.0;
   addTearDown(tester.view.reset);
   await tester.pumpWidget(
-    RoutineMateRoot(authRepository: FakeAuth('u1'), routineRepository: repo),
+    RoutineMateRoot(
+      authRepository: FakeAuth('u1'),
+      routineRepository: repo,
+      reminders: reminders,
+    ),
   );
   await settle(tester);
 }
