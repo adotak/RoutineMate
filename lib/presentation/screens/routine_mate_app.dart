@@ -175,13 +175,11 @@ class _RoutineMateAppState extends State<RoutineMateApp>
       ? null
       : widget.authRepository?.currentUser?.uid;
 
-  /// Each account has its own offline copy, so users never see each other's.
-  String get _routinesKey {
-    final userId = _cloudUserId;
-    return userId == null
-        ? _StorageKeys.routines
-        : '${_StorageKeys.routines}_$userId';
-  }
+  /// The storage key [key] for one account. Each real account gets its own, so
+  /// people sharing a phone never see each other's routines or progress. The
+  /// demo login ([userId] null) uses the plain key.
+  static String _accountKey(String key, String? userId) =>
+      userId == null ? key : '${key}_$userId';
 
   @override
   void initState() {
@@ -235,20 +233,25 @@ class _RoutineMateAppState extends State<RoutineMateApp>
   }
 
   Future<void> _restoreDailyProgress() async {
+    final userId = _cloudUserId;
     final prefs = await SharedPreferences.getInstance();
+    // The user may have signed out in the meantime.
+    if (!mounted || _cloudUserId != userId) return;
     final dateKey = _dateKey(DateTime.now());
-    final history = _decodeHistory(prefs.getString(_StorageKeys.history));
-    if (mounted) setState(() => _history = history);
+    final dateStorageKey = _accountKey(_StorageKeys.progressDate, userId);
+    final completedKey = _accountKey(_StorageKeys.completedIds, userId);
+    final history = _decodeHistory(
+      prefs.getString(_accountKey(_StorageKeys.history, userId)),
+    );
+    setState(() => _history = history);
 
-    final savedDate = prefs.getString(_StorageKeys.progressDate);
-    if (savedDate != dateKey) {
+    if (prefs.getString(dateStorageKey) != dateKey) {
       // New day: every routine starts unticked again.
-      await prefs.setString(_StorageKeys.progressDate, dateKey);
-      await prefs.remove(_StorageKeys.completedIds);
+      await prefs.setString(dateStorageKey, dateKey);
+      await prefs.remove(completedKey);
       return;
     }
-    final completed = prefs.getStringList(_StorageKeys.completedIds) ?? [];
-    if (!mounted) return;
+    final completed = prefs.getStringList(completedKey) ?? [];
     setState(() {
       for (final routine in _routines) {
         routine.done = completed.contains(routine.id);
@@ -257,28 +260,40 @@ class _RoutineMateAppState extends State<RoutineMateApp>
   }
 
   Future<void> _saveDailyProgress() async {
-    final prefs = await SharedPreferences.getInstance();
+    // Read everything before the first await: signing out clears the routines
+    // and changes the account, and this must still save the right ones.
+    final userId = _cloudUserId;
     final dateKey = _dateKey(DateTime.now());
-    await prefs.setString(_StorageKeys.progressDate, dateKey);
-    await prefs.setStringList(
-      _StorageKeys.completedIds,
-      _routines
-          .where((routine) => routine.done)
-          .map((routine) => routine.id)
-          .toList(),
-    );
-
-    // Record today's completion % so the weekly chart shows real history.
+    final completed = [
+      for (final routine in _routines)
+        if (routine.done) routine.id,
+    ];
     final todays = _routinesOn(_routines, DateTime.now());
     final done = todays.where((routine) => routine.done).length;
     final percent = todays.isEmpty ? 0 : done * 100 ~/ todays.length;
-    final history = Map<String, int>.from(_history)..[dateKey] = percent;
+
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      _accountKey(_StorageKeys.progressDate, userId),
+      dateKey,
+    );
+    await prefs.setStringList(
+      _accountKey(_StorageKeys.completedIds, userId),
+      completed,
+    );
+
+    // Record today's completion % so the weekly chart shows real history.
+    final historyKey = _accountKey(_StorageKeys.history, userId);
+    final history = _decodeHistory(prefs.getString(historyKey))
+      ..[dateKey] = percent;
     final keys = history.keys.toList()..sort();
     for (final old in keys.take(math.max(0, keys.length - 30))) {
       history.remove(old);
     }
-    await prefs.setString(_StorageKeys.history, jsonEncode(history));
-    if (mounted) setState(() => _history = history);
+    await prefs.setString(historyKey, jsonEncode(history));
+    if (mounted && _signedIn && _cloudUserId == userId) {
+      setState(() => _history = history);
+    }
   }
 
   Map<String, int> _decodeHistory(String? raw) {
@@ -293,24 +308,24 @@ class _RoutineMateAppState extends State<RoutineMateApp>
   }
 
   Future<void> _saveRoutines() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(
-      _routinesKey,
-      jsonEncode(_routines.map((routine) => routine.toJson()).toList()),
+    final key = _accountKey(_StorageKeys.routines, _cloudUserId);
+    final json = jsonEncode(
+      _routines.map((routine) => routine.toJson()).toList(),
     );
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(key, json);
   }
 
-  /// Saves routines and today's progress after any add, edit or delete.
-  Future<void> _persistAll() async {
-    await _saveRoutines();
-    await _saveDailyProgress();
-  }
+  /// Saves routines and today's progress after any add, edit or delete. Both
+  /// start at once, so signing out between them can't mix up two accounts.
+  Future<void> _persistAll() =>
+      Future.wait([_saveRoutines(), _saveDailyProgress()]);
 
   /// Routines saved on this phone, or null if there are none (or they are
   /// unreadable).
-  Future<List<RoutineData>?> _readSavedRoutines() async {
+  Future<List<RoutineData>?> _readSavedRoutines(String? userId) async {
     final prefs = await SharedPreferences.getInstance();
-    final saved = prefs.getString(_routinesKey);
+    final saved = prefs.getString(_accountKey(_StorageKeys.routines, userId));
     if (saved == null) return null;
     try {
       return (jsonDecode(saved) as List)
@@ -330,7 +345,7 @@ class _RoutineMateAppState extends State<RoutineMateApp>
       final items = await widget.routineRepository!.fetchRoutines(userId);
       routines = items.map(RoutineData.fromItem).toList();
     } on RoutineSyncException catch (e) {
-      routines = await _readSavedRoutines() ?? [];
+      routines = await _readSavedRoutines(userId) ?? [];
       error = routines.isEmpty
           ? e.message
           : '${e.message} Showing the copy saved on this phone.';
@@ -345,7 +360,7 @@ class _RoutineMateAppState extends State<RoutineMateApp>
       _isLoadingRoutines = false;
     });
     await _restoreDailyProgress();
-    if (error == null) await _persistAll();
+    if (error == null && _cloudUserId == userId) await _persistAll();
   }
 
   /// Saves to Firestore first and updates the screen only once the server has
@@ -413,14 +428,18 @@ class _RoutineMateAppState extends State<RoutineMateApp>
       _routineError = null;
     });
 
-    // 1. Signed-in users: their own routines from Firestore.
+    // Show this account's own history while its routines load.
     final userId = _cloudUserId;
+    await _restoreDailyProgress();
+    if (!mounted || !_signedIn || _cloudUserId != userId) return;
+
+    // 1. Signed-in users: their own routines from Firestore.
     if (userId != null) return _loadCloudRoutines(userId);
 
     // 2. Demo login: routines already saved on this device.
-    final saved = await _readSavedRoutines();
+    final saved = await _readSavedRoutines(null);
+    if (!mounted || !_signedIn || _cloudUserId != null) return;
     if (saved != null) {
-      if (!mounted) return;
       setState(() {
         _routines
           ..clear()
@@ -440,7 +459,7 @@ class _RoutineMateAppState extends State<RoutineMateApp>
 
     try {
       final todos = await repository.fetchTodos();
-      if (!mounted) return;
+      if (!mounted || !_signedIn || _cloudUserId != null) return;
       setState(() {
         final taskCount = todos.length < 5 ? todos.length : 5;
         _routines
@@ -584,6 +603,7 @@ class _RoutineMateAppState extends State<RoutineMateApp>
             _signedIn = false;
             _tab = 0;
             _routines.clear();
+            _history = {};
             _routineError = null;
           });
           messenger.showSnackBar(
@@ -2157,23 +2177,37 @@ class ScheduleScreen extends StatelessWidget {
 }
 
 class TimeScreen extends StatefulWidget {
-  const TimeScreen({super.key, required this.routines});
+  const TimeScreen({
+    super.key,
+    required this.routines,
+    this.now = DateTime.now,
+  });
 
   final List<RoutineData> routines;
+
+  /// The clock. Tests pass their own.
+  final DateTime Function() now;
 
   @override
   State<TimeScreen> createState() => _TimeScreenState();
 }
 
-class _TimeScreenState extends State<TimeScreen> {
+class _TimeScreenState extends State<TimeScreen> with WidgetsBindingObserver {
+  static const _sessionSeconds = 25 * 60;
+
   Timer? _timer;
-  int _remainingSeconds = 25 * 60;
-  bool _isRunning = false;
+  int _remainingSeconds = _sessionSeconds;
+
+  /// When the running session ends, or null if the timer isn't running.
+  DateTime? _endsAt;
   RoutineData? _selectedTask;
+
+  bool get _isRunning => _endsAt != null;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     if (widget.routines.isNotEmpty) {
       _selectedTask = widget.routines.first;
     }
@@ -2182,39 +2216,57 @@ class _TimeScreenState extends State<TimeScreen> {
   @override
   void dispose() {
     _timer?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _updateRemaining();
+  }
+
+  /// Works out the time left from the clock. Counting ticks would fall behind,
+  /// because phones pause timers while the app is in the background.
+  void _updateRemaining() {
+    final endsAt = _endsAt;
+    if (endsAt == null || !mounted) return;
+    final left = endsAt.difference(widget.now());
+    if (left > Duration.zero) {
+      setState(() => _remainingSeconds = (left.inMilliseconds / 1000).ceil());
+      return;
+    }
+    _timer?.cancel();
+    setState(() {
+      _remainingSeconds = 0;
+      _endsAt = null;
+    });
+    ScaffoldMessenger.of(context)
+        .showSnackBar(const SnackBar(content: Text('Focus session complete')));
   }
 
   void _toggleTimer() {
     if (_isRunning) {
+      _updateRemaining();
       _timer?.cancel();
-      setState(() => _isRunning = false);
+      setState(() => _endsAt = null);
       return;
     }
-    setState(() => _isRunning = true);
-    _timer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (_remainingSeconds <= 1) {
-        _timer?.cancel();
-        if (!mounted) return;
-        setState(() {
-          _remainingSeconds = 0;
-          _isRunning = false;
-        });
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('Focus session complete')));
-        return;
-      }
-      if (!mounted) return;
-      setState(() => _remainingSeconds -= 1);
+    setState(() {
+      // Start after a finished session begins a new one.
+      if (_remainingSeconds == 0) _remainingSeconds = _sessionSeconds;
+      _endsAt = widget.now().add(Duration(seconds: _remainingSeconds));
     });
+    _timer = Timer.periodic(
+      const Duration(seconds: 1),
+      (_) => _updateRemaining(),
+    );
   }
 
   void _resetTimer() {
     _timer?.cancel();
     setState(() {
-      _isRunning = false;
-      _remainingSeconds = 25 * 60;
+      _endsAt = null;
+      _remainingSeconds = _sessionSeconds;
     });
   }
 
@@ -2223,7 +2275,14 @@ class _TimeScreenState extends State<TimeScreen> {
     final c = RM.of(context);
     final minutes = (_remainingSeconds ~/ 60).toString().padLeft(2, '0');
     final seconds = (_remainingSeconds % 60).toString().padLeft(2, '0');
-    final deadlines = widget.routines.where((r) => r.deadline != null).toList();
+    // Due today still counts as upcoming; earlier dates do not.
+    final now = widget.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final deadlines =
+        widget.routines
+            .where((r) => r.deadline != null && !r.deadline!.isBefore(today))
+            .toList()
+          ..sort((a, b) => a.deadline!.compareTo(b.deadline!));
 
     return Scaffold(
       body: SafeArea(
@@ -2278,7 +2337,7 @@ class _TimeScreenState extends State<TimeScreen> {
                     height: 236,
                     child: CustomPaint(
                       painter: _FocusRingPainter(
-                        progress: _remainingSeconds / (25 * 60),
+                        progress: _remainingSeconds / _sessionSeconds,
                         track: c.soft,
                         line: c.line,
                       ),
@@ -2760,7 +2819,8 @@ class ProgressScreen extends StatelessWidget {
                   ),
                   const SizedBox(height: 16),
                   SizedBox(
-                    height: 176,
+                    // Leaves room for a full bar's bounce as it grows.
+                    height: 190,
                     child: Row(
                       crossAxisAlignment: CrossAxisAlignment.end,
                       children: [

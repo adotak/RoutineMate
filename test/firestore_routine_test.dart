@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:fake_cloud_firestore/fake_cloud_firestore.dart';
@@ -15,6 +16,7 @@ import 'package:routinemate/domain/repositories/auth_repository.dart';
 import 'package:routinemate/domain/repositories/routine_repository.dart';
 import 'package:routinemate/main.dart';
 import 'package:routinemate/presentation/screens/routine_mate_app.dart';
+import 'package:routinemate/presentation/widgets/bold_ui.dart';
 
 const _everyDay = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
@@ -28,7 +30,8 @@ RoutineItemModel routine(String id, String userId, String title) =>
       category: 'Study',
     );
 
-/// Signed in as [uid] from the start, like a restored Firebase session.
+/// Signed in as [uid] from the start, like a restored Firebase session. With no
+/// [uid], signing in uses the email as the uid.
 class FakeAuth implements AuthRepository {
   FakeAuth(this.uid);
   String? uid;
@@ -41,7 +44,10 @@ class FakeAuth implements AuthRepository {
   Future<AuthUser> signInWithEmailAndPassword({
     required String email,
     required String password,
-  }) async => currentUser!;
+  }) async {
+    uid ??= email;
+    return currentUser!;
+  }
 
   @override
   Future<void> signOut() async => uid = null;
@@ -281,5 +287,107 @@ void main() {
       );
       expect(find.text('Cloud routine'), findsWidgets);
     });
+  });
+
+  testWidgets('accounts on one phone keep their own ticks and history', (
+    tester,
+  ) async {
+    final now = DateTime.now();
+    final yesterday = DateTime(now.year, now.month, now.day - 1);
+    final demoRoutine = RoutineData(
+      id: 'demo-1',
+      title: 'Demo routine',
+      time: '08:00 AM',
+      repeatDays: _everyDay,
+      category: 'Study',
+    );
+    SharedPreferences.setMockInitialValues({
+      'routinemate_routines': jsonEncode([demoRoutine.toJson()]),
+      'routinemate_daily_history': jsonEncode({
+        yesterday.toIso8601String().substring(0, 10): 91,
+      }),
+    });
+    final repo = FlakyRepository()
+      ..stored['a1'] = routine('a1', 'ali@test.dev', 'Ali one')
+      ..stored['a2'] = routine('a2', 'ali@test.dev', 'Ali two');
+
+    Future<void> signIn({String? email}) async {
+      if (email != null) {
+        await tester.enterText(find.byKey(const Key('emailField')), email);
+        await tester.enterText(
+          find.byKey(const Key('passwordField')),
+          'test-only',
+        );
+      }
+      await tester.ensureVisible(find.text('Sign In'));
+      await tester.tap(find.text('Sign In'));
+      await settle(tester);
+    }
+
+    Future<void> openTab(String name) async {
+      await tester.tap(
+        find.descendant(of: find.byType(BoldNavBar), matching: find.text(name)),
+      );
+      await settle(tester);
+    }
+
+    Future<void> tick(String title) async {
+      await tester.ensureVisible(find.text(title));
+      await settle(tester);
+      await tester.tap(find.text(title));
+      await settle(tester);
+    }
+
+    Future<void> signOut() async {
+      await openTab('Today');
+      // Ticking scrolled the page down; the button is at the top.
+      await tester.drag(find.byType(ListView).first, const Offset(0, 2000));
+      await settle(tester);
+      await tester.tap(find.byTooltip('Sign out'));
+      await settle(tester);
+      // Wait for the "Signed out" message, which covers the Sign In button.
+      await tester.pump(const Duration(seconds: 5));
+      await settle(tester);
+    }
+
+    tester.view.physicalSize = const Size(1170, 2532);
+    tester.view.devicePixelRatio = 3.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      RoutineMateRoot(authRepository: FakeAuth(null), routineRepository: repo),
+    );
+    await settle(tester);
+
+    // The demo user has history and ticks their only routine.
+    await signIn();
+    await tick('Demo routine');
+    await openTab('Progress');
+    expect(find.text('91'), findsOneWidget);
+    expect(find.text('100%'), findsOneWidget);
+    await signOut();
+
+    // Ali sees none of that, and ticks one of two routines.
+    await signIn(email: 'ali@test.dev');
+    await openTab('Progress');
+    expect(find.text('91'), findsNothing);
+    expect(find.text('0%'), findsOneWidget);
+    await openTab('Today');
+    await tick('Ali one');
+    await openTab('Progress');
+    expect(find.text('50%'), findsOneWidget);
+    await signOut();
+
+    // The demo user's progress is untouched.
+    await signIn();
+    await openTab('Progress');
+    expect(find.text('91'), findsOneWidget);
+    expect(find.text('100%'), findsOneWidget);
+    await signOut();
+
+    // And so is Ali's.
+    await signIn(email: 'ali@test.dev');
+    await openTab('Progress');
+    expect(find.text('91'), findsNothing);
+    expect(find.text('50%'), findsOneWidget);
   });
 }
