@@ -171,4 +171,19 @@ void main() {
     expect(decoded.routineId, 'r1');
     expect(decoded.date, '2026-12-01');
   });
+
+  testWidgets('without Firebase, only the demo login is accepted', (
+    tester,
+  ) async {
+    await pumpPhone(tester);
+    await tester.enterText(
+      find.byKey(const Key('emailField')),
+      'someone@example.com',
+    );
+    await tapSignIn(tester);
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('Sign-in is unavailable'), findsOneWidget);
+    expect(find.text('Sign In'), findsOneWidget);
+  });
 }

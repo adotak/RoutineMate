@@ -747,7 +747,11 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
       final password = _passwordController.text;
       final isSampleLogin = email == _demoEmail && password == _demoPassword;
 
-      if (repository != null && !isSampleLogin) {
+      if (!isSampleLogin) {
+        // Without Firebase, only the demo login may continue.
+        if (repository == null) {
+          throw Exception('Sign-in is unavailable right now. Try again later.');
+        }
         await repository.signInWithEmailAndPassword(
           email: email,
           password: password,

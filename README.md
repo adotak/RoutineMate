@@ -4,7 +4,7 @@ RoutineMate is a mobile and web routine-tracking application for students. It co
 
 ## Features
 
-- Sample Email/Password login plus Firebase Authentication support
+- Demo login, plus Firebase Email/Password accounts
 - Daily, weekly, and category-based routine organization
 - Scheduled start times and optional deadlines
 - Calendar and timeline views
@@ -16,7 +16,7 @@ RoutineMate is a mobile and web routine-tracking application for students. It co
 - Automatic routine tick reset each new day
 - Loading, success, retry, validation, and error states
 - REST API integration using JSONPlaceholder
-- Firestore-ready models and schema constants
+- Routines saved to Firestore for signed-in accounts, with a copy on the phone for offline use
 
 ## Demo Login
 
@@ -53,7 +53,7 @@ flutter test
 - `lib/data/datasources/` - Firebase Auth and REST API connections
 - `lib/data/repositories/` - repository implementations
 - `lib/domain/` - entities and repository contracts
-- `lib/data/schemas/firestore_schema.dart` - planned Firestore structure
+- `lib/data/schemas/firestore_schema.dart` - Firestore structure
 - `test/widget_test.dart` - widget and model tests
 
 ## Documentation
