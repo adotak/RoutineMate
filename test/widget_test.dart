@@ -108,14 +108,7 @@ void main() {
   testWidgets('Sign in opens navigable Today screen', (tester) async {
     await pumpPhone(tester);
 
-    await tester.enterText(
-      find.byKey(const Key('emailField')),
-      'student@uetpeshawar.edu.pk',
-    );
-    await tester.enterText(
-      find.byKey(const Key('passwordField')),
-      'student123',
-    );
+    // The form starts filled in with the demo login.
     await tapSignIn(tester);
     await tester.pump(const Duration(milliseconds: 500));
 
